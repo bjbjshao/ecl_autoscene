@@ -8,7 +8,7 @@
 #   进程消失（划掉/被杀/崩溃）→ 回官方
 #   灭屏 / 锁屏               → 保持现状，30 分钟计时暂停
 #   下拉通知/分屏/小窗        → 仍算前台（用 mFocusedApp 判断）
-MODDIR=${0%/*}; [ "$MODDIR" = "MODDIR=${0%/*}" ] && MODDIR=.
+MODDIR=${0%/*}; [ "$MODDIR" = "$0" ] && MODDIR=.
 ROOT=${ECL_ROOT:-}          # 测试时可用 ECL_ROOT 指向临时目录，真机上为空
 DATA=$ROOT/data/adb/ecl_autoscene
 CONF=$DATA/config.conf

@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # 开机：先确保官方档 → 带看护启动守护进程（异常退出 30 秒后重启）
-MODDIR=${0%/*}; [ "$MODDIR" = "MODDIR=${0%/*}" ] && MODDIR=.
+MODDIR=${0%/*}; [ "$MODDIR" = "$0" ] && MODDIR=.
 ROOT=${ECL_ROOT:-}
 DATA=$ROOT/data/adb/ecl_autoscene
 

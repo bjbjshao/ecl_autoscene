@@ -2,7 +2,7 @@
 # 切档：extreme = 投放极速配置（极速底座 + 游戏场景）；official = 清空回官方
 # 用法：switch.sh extreme|official
 MODE=$1
-MODDIR=${0%/*}; [ "$MODDIR" = "MODDIR=${0%/*}" ] && MODDIR=.
+MODDIR=${0%/*}; [ "$MODDIR" = "$0" ] && MODDIR=.
 ROOT=${ECL_ROOT:-}          # 测试时可用 ECL_ROOT 指向临时目录，真机上为空
 DATA=$ROOT/data/adb/ecl_autoscene
 T=$ROOT/data/vendor/thermal
