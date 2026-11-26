@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # 卸载：停守护 → 清空温控目录回官方 → 删运行时目录（不留残留）
-MODDIR=${0%/*}
+MODDIR=${0%/*}; [ "$MODDIR" = "MODDIR=${0%/*}" ] && MODDIR=.
 ROOT=${ECL_ROOT:-}
 DATA=$ROOT/data/adb/ecl_autoscene
 T=$ROOT/data/vendor/thermal

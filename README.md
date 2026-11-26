@@ -2,7 +2,7 @@
 
 HyperOS / MTK 机型的温控自动切档模块：**指定应用在前台时切到解限配置，退出或后台满 30 分钟回官方温控**。
 
-在 Redmi K80 Ultra（25060RK16C / dali / MT6991 / HyperOS 4.0 / Android 17，KernelSU）上开发与验证。
+在 Redmi K80 Ultra（dali / MT6991 / HyperOS 4.0 / Android 17，KernelSU）上开发与验证。
 
 ## 行为
 
@@ -18,7 +18,7 @@ HyperOS / MTK 机型的温控自动切档模块：**指定应用在前台时切�
 
 ## 安装
 
-1. 下载 `dist/ecl_autoscene-v2.1.zip`；
+1. 下载 `dist/ecl_autoscene-v2.2.zip`；
 2. 用 KernelSU / Magisk 管理器刷入，或解压到 `/data/adb/modules/ecl_autoscene/`（`module.prop` 必须在该目录根部）；
 3. 重启，或手动执行 `sh /data/adb/modules/ecl_autoscene/service.sh`。
 
@@ -71,6 +71,11 @@ bash test-logic.sh .
 - `gpu` 设备接收的是档位号，`27` 取的是官方配置里最宽松的一档，未独立验证是否为极限频档。
 - 依赖厂商的 `bin/ecrypt`（aarch64）；系统 OTA 若更换密钥，加密校验会失败并保持官方，需要更新该二进制。
 - 仅在一台 MTK 机型上验证，其他机型请先跑 `daemon.sh --once` 看判定是否正确。
+
+## 更新记录
+
+- **v2.2**（2026-11-26）：修复四个脚本里 `MODDIR=${0%/*}` 在 `$0` 不含 `/` 时返回原串的问题（表现为在模块目录内直接 `sh daemon.sh --once` 报 `daemon.sh/switch.sh: Not a directory`）；真机验证切档后 CPU0/4/7 上限分别达到 2400000 / 3300000 / 3600000。
+- **v2.1**（2025-11-25）：重写为自适应轮询架构，加密投放 + 解密回读校验，31 项逻辑断言。
 
 ## 免责声明
 
