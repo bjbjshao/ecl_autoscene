@@ -1,6 +1,6 @@
 id=ecl_autoscene
 name=自动温控场景
-version=v2.2
-versionCode=22
+version=v2.3
+versionCode=23
 author=lead
-description=指定应用在前台时切到解限温控（30 秒自适应轮询），退出或后台满 30 分钟回官方
+description=指定应用在前台时切到解限温控（GPU 1222 MHz / 自适应轮询），退出或后台满 30 分钟回官方

@@ -1,27 +1,27 @@
 # ecl_autoscene 自动温控切档模块 · 交付文档
 
-> 版本 v2.2 · 2026-11-26 · 设备 Redmi K80 Ultra（dali / MT6991 / HyperOS 4.0 / Android 17）
-> 状态：v2.1 起已在真机安装运行；31/31 逻辑断言通过；v2.2 仅修复脚本相对路径问题（`MODDIR` 回退）
+> 版本 v2.3 · 2026-11-26 · 设备 Redmi K80 Ultra（dali / MT6991 / HyperOS 4.0 / Android 17）
+> 状态：GPU 上限已调整为 15 档（1222 MHz）并完成状态机/并发/卸载竞态加固
 
 ## 1. 这个模块做什么
 
-指定几个应用（默认四个腾讯手游包名），它们在前台时把系统温控换成「解限」配置，离开后按规则换回官方：
+指定几个应用（默认三个实际安装的腾讯手游包名），它们在前台时把系统温控换成「解限」配置，离开后按规则换回官方：
 
 | 情况 | 动作 | 最慢生效 |
 | --- | --- | --- |
-| 目标应用在前台 | 切极速档（CPU/GPU 上限抬到硬件最大值） | 30 秒（有目标进程时 30 秒一轮） |
-| 退到后台、进程还在 | 保持极速档，开始计时；满 30 分钟回官方 | 30 秒 |
+| 目标应用在前台 | 切极速档（CPU 上限抬到硬件最大值，GPU 上限从 910 MHz 抬到 1222 MHz） | 30 秒（有目标进程时 30 秒一轮） |
+| 退到后台、进程还在 | 保持极速档，仅在亮屏非锁屏时累计计时；满 30 分钟回官方 | 30 秒 |
 | 进程消失（划掉/被杀/崩溃） | 回官方 | 30 秒 |
-| 灭屏 / 锁屏 | 状态不变，30 分钟计时暂停 | — |
+| 灭屏 / 锁屏 | 状态不变，后台计时暂停且不计入息屏耗时 | — |
 | 下拉通知栏、分屏、小窗 | 不算离开前台 | — |
 
 ## 2. 交付物
 
-目录 `modules/ecl_autoscene_v2/`，打包为 `dist/ecl_autoscene-v2.1.zip`（`module.prop` 在 zip 根）。
+目录 `modules/ecl_autoscene_v2/`，打包为 `dist/ecl_autoscene-v2.3.zip`（`module.prop` 在 zip 根）。
 
 | 文件 | 说明 |
 | --- | --- |
-| `module.prop` | 模块信息（id `ecl_autoscene`，v2.1） |
+| `module.prop` | 模块信息（id `ecl_autoscene`，v2.3） |
 | `config.conf` | 目标应用包名，一行一个 `pkg=包名` |
 | `scenes.conf` | 切档时投放哪几个配置文件名 |
 | `conf/` | 三份明文配置（占位符形式，运行时替换） |
@@ -67,7 +67,7 @@ v2.1 的做法：明文里写占位符 `@CPU0MAX@` / `@CPU4MAX@` / `@CPU7MAX@` /
 
 - 传感器层 8 段（与官方逐字一致：`BAT_SOC`、`TEMP_AWARE`、5 个虚拟温感 + 合成公式、`MONITOR-FORMULA`）
 - `[SS-CPU0/4/7]`：`trig 15000 / clr 13000`，`target` 为硬件上限 → 15°C 以上就一直按满频，不再有阶梯压频
-- `[MONITOR-GPU]`：`target 27`（官方配置里最宽松的一档）
+- `[MONITOR-GPU]`：`target 15`（1222 MHz，同官方 `thermal-nolimits` 第一档）
 - `[MONITOR-BOOST_LIMIT]`：60°C 才开始限速（官方是 48°C）
 - `[ECLIPSE-CHARGE-BAT]`：充电保护九档（15–47°C，202…1414），照搬 extreme
 
@@ -88,8 +88,8 @@ v2.1 的做法：明文里写占位符 `@CPU0MAX@` / `@CPU4MAX@` / `@CPU7MAX@` /
     dumpsys window 一次 → mFocusedApp 包名、mDreamingLockscreen
     dumpsys power 一次  → mWakefulness
     前台命中目标                 → 清计时，切极速档
-    灭屏 或 锁屏                 → 保持现状（计时暂停）
-    进程在但不在前台             → 记 idle_since；超过 1800 秒回官方
+    灭屏 或 锁屏                 → 保持现状（清除 tick 暂停计时，保留累计）
+    进程在但不在前台             → 仅亮屏非锁屏时累加 idle_acc；满 1800 秒回官方
 
 轮询间隔：有目标进程 30 秒，没有目标进程 300 秒
 ```
@@ -98,7 +98,7 @@ v2.1 的做法：明文里写占位符 `@CPU0MAX@` / `@CPU4MAX@` / `@CPU7MAX@` /
 
 ### 5.2 切档流程（`switch.sh`）
 
-`chattr -i` → 渲染占位符 → 用 `bin/ecrypt` 加密进 `cache/` → 解密回读与明文 `cmp` 比对（不一致则试 `-n` 新密钥，仍不一致就放弃）→ 清空 `config/*.conf` → 复制加密文件 → `chmod 0771` / `chown root:system` / `restorecon -DFR` → `setprop ctl.restart mi_thermald`（最多等 10 秒，失败再 `ctl.start`）→ 写 `state`。
+获取 `.switch.lock` 原子目录锁 → `chattr -i` → 渲染占位符 → 用 `bin/ecrypt` 加密进 `cache/` → 解密回读与明文 `cmp` 比对（不一致则试 `-n` 新密钥，仍不一致就放弃）→ 全部就绪后清空 `config/*.conf` 并复制新配置 → 仅对 `config/` 执行 `chmod 0771` / `chown root:system` / `restorecon -DFR` → `setprop ctl.restart mi_thermald`（等待新 PID 拉起）→ 写 `state`。
 
 任何一步失败都不会留下半成品：一个文件都没投放成功时自动回官方并返回 1。
 
@@ -119,8 +119,9 @@ sh /data/adb/modules/ecl_autoscene/service.sh
 sh /data/adb/modules/ecl_autoscene/daemon.sh --once
 
 # 看档位是否真生效
-grep -c '^\[' /data/vendor/thermal/decrypt.txt          # 极速档应不含 SS-CPU 阶梯，官方 31 段
+grep -c '^\[' /data/vendor/thermal/decrypt.txt          # 极速档 15 段，官方 31 段
 cat /sys/devices/system/cpu/cpu{0,4,7}/cpufreq/scaling_max_freq   # 极速档应等于 cpuinfo_max_freq
+grep -E 'Ceiling|LimitIndex' /proc/gpufreqv2/gpufreq_status        # 极速档 LimitIndex=15（官方 27）
 ```
 
 ## 7. 验收记录
@@ -160,13 +161,15 @@ cat /sys/devices/system/cpu/cpu{0,4,7}/cpufreq/scaling_max_freq   # 极速档应
 ## 8. 已知限制与风险
 
 1. **加密工具依赖**：`bin/ecrypt` 是 Eclipse v6.2 附带的 aarch64 二进制，切档时用它把明文加密。若系统 OTA 更换密钥，加密校验会失败 → 模块自动保持官方（不会把温控弄坏），但需要重新取一份对应版本的 `ecrypt`。
-2. **GPU 档位 27**：`gpu` 设备接收的是档位号而非频率，27 取的是官方配置里最宽松的一档；极限频率对应的档位号未独立验证。
+2. **GPU 档位 15**：`/proc/gpufreqv2/stack_working_opp_table` 中 0 档=1612 MHz 最高频、15 档=1222 MHz（同官方 `thermal-nolimits.conf` 第一档）、27 档=910 MHz（官方日常起步档）。本模块取折中的 `GPULV=15`，兼顾性能与发热控制。
 3. **温度保护被放宽**：极速档下 CPU/GPU 不再按温度阶梯降频，只有 60°C（`MONITOR-BOOST_LIMIT`）和充电保护仍在。长时间游戏会明显发热。
 4. 只认 `dumpsys window` 的 `mFocusedApp` / `mDreamingLockscreen` 与 `dumpsys power` 的 `mWakefulness` 文本，系统大版本升级后需复核。
 5. 切换延迟最长 30 秒（有目标进程时）；从完全空闲状态启动游戏，最坏 5 分钟内发现。
 
 ## 9. 版本记录
 
+- v2.3（2026-11-26）：GPU 上限由 27 档（910 MHz）调整为 15 档（1222 MHz）；修复跨锁屏/灭屏误超时与 NTP 时间跳变；增加 `switch.sh` 原子目录锁、切极速前清旧 `.conf`、`restart_thermal` 等新 PID、回官方只改 `$C` 权限、`daemon.pid` 命令行校验、瞬态空焦点保护、卸载先杀双进程最后删目录防竞态重建；移除未安装的 `pubgmhd` 并扩展 `test-logic.sh` 覆盖全部新边界
+- v2.2（2026-11-26）：修复四脚本 `MODDIR=${0%/*}` 相对路径问题
 - v2.1（2026-11-25，未推送）：底座补 `SS-CPU0/4/7` + `MONITOR-GPU` 并改成从 sysfs 读硬件上限的占位符；场景叠加层同样钉上限；守护改自适应轮询（有进程 30 秒 / 无进程 5 分钟）+ 空闲快速路径；加配置自愈、日志裁剪、运行时加密与回读校验；新增 `test-logic.sh` 本地仿真（31 项）
 - v2.0（2026-11-25）：5 分钟轮询前台，投放 extreme 三件套（当时未意识到底座需显式写上限）
 - v1.0（2026-11-25）：logcat 事件驱动首版

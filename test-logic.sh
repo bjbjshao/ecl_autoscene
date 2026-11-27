@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ecl_autoscene 本地逻辑仿真：用假 dumpsys/ps/date 驱动 daemon.sh 与 switch.sh，
-# 覆盖「前台命中 / 退到后台 / 满 30 分钟 / 进程消失 / 灭屏 / 锁屏 / 通知下拉 / disable」等分支。
+# 覆盖「前台命中 / 退到后台累计 / 跨锁屏保活 / 时钟跳变保护 / 进程消失 / 瞬态空焦点 / 自愈 / 锁与清理」等分支。
 # 用法（Git Bash）：bash test-logic.sh <模块目录>
 set -u
 
@@ -36,7 +36,14 @@ EOF
 
 cat > "$MOCKS/pidof" <<'EOF'
 #!/usr/bin/env bash
-echo 1234
+if [ -f "$MOCK_DIR/pid_seq" ]; then
+    _n=$(cat "$MOCK_DIR/pid_seq")
+    _n=$((_n + 1))
+    echo "$_n" > "$MOCK_DIR/pid_seq"
+    echo "$_n"
+else
+    echo 1234
+fi
 EOF
 
 cat > "$MOCKS/setprop" <<'EOF'
@@ -68,13 +75,12 @@ cat > "$MOCKS/date" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
     +%s) cat "$MOCK_DIR/now" ;;
-    *)   echo "2026-11-25 23:00:00" ;;
+    *)   echo "2026-11-26 15:00:00" ;;
 esac
 EOF
 
 cat > "$MOCKS/stat" <<'EOF'
 #!/usr/bin/env bash
-# 只支持 stat -c %s <file>
 if [ "$1" = "-c" ] && [ "$2" = "%s" ]; then wc -c < "$3" | tr -d ' '; exit 0; fi
 exit 1
 EOF
@@ -107,9 +113,11 @@ round() { # 跑一轮
 }
 state() { cat "$DATA/state" 2>/dev/null || echo none; }
 nconf() { ls "$CFG"/*.conf 2>/dev/null | wc -l | tr -d ' '; }
+acc() { cat "$DATA/idle_acc" 2>/dev/null || echo none; }
 reset_all() {
     rm -rf "$DATA" "$CFG"; mkdir -p "$DATA" "$CFG"
     : > "$WORK/procs.txt"; : > "$WORK/dumpsys.log"; : > "$WORK/prop.log"
+    echo 100 > "$WORK/pid_seq"
     set_time 1000000; set_screen awake; set_window com.miui.home
 }
 
@@ -125,37 +133,40 @@ check "official" "$(state)" "档位保持 official"
 check "0" "$(wc -l < "$WORK/dumpsys.log" | tr -d ' ')" "完全没调用 dumpsys"
 check "0" "$(nconf)" "config 无文件"
 
-# ---------- 2. 目标进程在前台 → 极速档 ----------
-echo "[2] 王者在游戏前台 → 切极速"
+# ---------- 2. 目标进程在前台 → 极速档（且 GPU 档位渲染为 15） ----------
+echo "[2] 王者在游戏前台 → 切极速 & GPU=15"
 reset_all
 set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
 check "extreme" "$(state)" "档位切到 extreme"
 check "3" "$(nconf)" "投放 3 个配置文件"
-check "thermal-normal.conf" "$(ls "$CFG" | grep -c normal >/dev/null && echo thermal-normal.conf)" "底座文件已投放"
+check "1" "$(grep -c 'thermal-normal.conf' <<< "$(ls "$CFG")" )" "底座文件已投放"
+check "1" "$(grep -cE 'target[[:space:]]+15$' "$CFG/thermal-normal.conf")" "GPU 档位已渲染为 15"
 
-# ---------- 3. 退到桌面（进程还在）→ 保持 + 开始计时 ----------
-echo "[3] 按 Home 回桌面（进程仍在）→ 保持极速并计时"
+# ---------- 3. 退到桌面（进程还在）→ 保持 + 累计后台秒数 ----------
+echo "[3] 按 Home 回桌面（进程仍在）→ 保持极速并开始累计"
 reset_all
 set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
-set_window com.miui.home
-set_time 1000100
-round >/dev/null
+set_window com.miui.home; set_screen awake
+set_time 1000100; round >/dev/null
 check "extreme" "$(state)" "仍为 extreme"
-check "1" "$([ -f "$DATA/idle_since" ] && echo 1 || echo 0)" "已写入 idle_since"
-check "1000100" "$(cat "$DATA/idle_since" 2>/dev/null)" "计时起点正确"
+check "0" "$(acc)" "首次退后台 idle_acc=0"
+set_time 1000130; round >/dev/null
+check "30" "$(acc)" "30 秒后 idle_acc=30"
 
-# ---------- 4. 后台满 30 分钟 → 回官方 ----------
-echo "[4] 后台满 30 分钟 → 回官方"
-set_time 1000100; echo 1000100 > "$DATA/idle_since"
-set_time 1001901
-round >/dev/null
-check "official" "$(state)" "档位回到 official"
+# ---------- 4. 累计满 30 分钟 → 回官方 ----------
+echo "[4] 累计后台满 30 分钟 → 回官方"
+echo 1740 > "$DATA/idle_acc"
+set_time 1000160; round >/dev/null
+check "extreme" "$(state)" "累计 1770 秒仍为 extreme"
+check "1770" "$(acc)" "累计 1770 秒"
+set_time 1000190; round >/dev/null
+check "official" "$(state)" "满 1800 秒档位回到 official"
 check "0" "$(nconf)" "config 已清空"
-check "0" "$([ -f "$DATA/idle_since" ] && echo 1 || echo 0)" "计时文件已删除"
+check "none" "$(acc)" "累计计时已清除"
 
 # ---------- 5. 进程消失 → 立即回官方 ----------
 echo "[5] 划掉游戏（进程消失）→ 回官方"
@@ -164,34 +175,50 @@ set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
 set_procs
-set_window com.miui.home
+set_window com.miui.home; set_screen awake
 round >/dev/null
 check "official" "$(state)" "档位回到 official"
 check "0" "$(nconf)" "config 已清空"
 
-# ---------- 6. 灭屏时计时暂停 ----------
-echo "[6] 灭屏保活：不因超时回官方"
+# ---------- 6. 灭屏 5000 秒再亮屏回桌面 → 不误超时（扣掉灭屏耗时） ----------
+echo "[6] 灭屏保活 + 解锁后不误超时"
 reset_all
 set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
+# 先亮屏后台 30 秒
+set_window com.miui.home; set_screen awake
+set_time 1000000; round >/dev/null
+set_time 1000030; round >/dev/null
+check "30" "$(acc)" "锁屏前已累计 30 秒"
+# 灭屏经过 5000 秒
 set_window com.miui.home; set_screen off
-set_time 1000000; round >/dev/null
-set_time 1005000
-round >/dev/null
+set_time 1000060; round >/dev/null
+set_time 1005060; round >/dev/null
 check "extreme" "$(state)" "灭屏 5000 秒仍保持 extreme"
-check "0" "$([ -f "$DATA/idle_since" ] && echo 1 || echo 0)" "灭屏不写计时"
+check "0" "$([ -f "$DATA/idle_tick" ] && echo 1 || echo 0)" "灭屏期间清除 tick"
+# 亮屏回到桌面，不应因 5000 秒间隔直接超时
+set_window com.miui.home; set_screen awake
+set_time 1005090; round >/dev/null
+check "extreme" "$(state)" "亮屏唤醒后仍保持 extreme"
+check "30" "$(acc)" "唤醒首轮恢复 tick，累计仍为 30 秒"
 
-# ---------- 7. 锁屏时同样暂停 ----------
-echo "[7] 锁屏：保持现状"
+# ---------- 7. 锁屏同样暂停计时且跨锁屏不超时 ----------
+echo "[7] 锁屏：暂停计时且解锁不超时"
 reset_all
 set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
-set_window com.android.systemui; set_screen locked
+set_window com.miui.home; set_screen awake
 set_time 1000000; round >/dev/null
+set_time 1000030; round >/dev/null
+set_window com.android.systemui; set_screen locked
+set_time 1000060; round >/dev/null
 set_time 1005000; round >/dev/null
-check "extreme" "$(state)" "锁屏 5000 秒仍保持 extreme"
+set_window com.miui.home; set_screen awake
+set_time 1005030; round >/dev/null
+check "extreme" "$(state)" "跨锁屏 5000 秒解锁后仍保持 extreme"
+check "30" "$(acc)" "累计秒数仍为 30 秒"
 
 # ---------- 8. 通知下拉不算退出 ----------
 echo "[8] 下拉通知栏 → 仍算前台"
@@ -201,7 +228,7 @@ set_window com.tencent.tmgp.sgame
 round >/dev/null
 round >/dev/null
 check "extreme" "$(state)" "仍是 extreme"
-check "0" "$([ -f "$DATA/idle_since" ] && echo 1 || echo 0)" "没有开始计时"
+check "none" "$(acc)" "没有开始计时"
 
 # ---------- 9. disable 开关 ----------
 echo "[9] disable 文件 → 回官方"
@@ -214,7 +241,7 @@ rm -f "$DATA/disable"
 echo "[10] 只有子进程残留（:xg_vip_service）→ 视为退出"
 reset_all
 set_procs "com.tencent.tmgp.sgame:xg_vip_service"
-set_window com.miui.home
+set_window com.miui.home; set_screen awake
 round >/dev/null
 check "official" "$(state)" "官方档，子进程不算存活"
 
@@ -238,16 +265,19 @@ echo "# 空" > "$DATA/config.conf"
 round >/dev/null
 check "official" "$(state)" "保持 official"
 
-# ---------- 13. 配置被清空后自愈 ----------
-echo "[13] 极速档但 config 被清空 → 自动重放"
+# ---------- 13. 缺部分配置或仅缺底座 → 自动自愈 ----------
+echo "[13] 极速档缺底座/缺场景 → 自动重放补全"
 reset_all
 set_procs com.tencent.tmgp.sgame
 set_window com.tencent.tmgp.sgame
 round >/dev/null
-rm -f "$CFG"/*.conf          # 模拟被系统或用户清掉
+rm -f "$CFG/thermal-normal.conf"
 round >/dev/null
 check "extreme" "$(state)" "档位仍为 extreme"
-check "3" "$(nconf)" "配置被重新投放"
+check "3" "$(nconf)" "缺底座后 3 个配置全部恢复"
+rm -f "$CFG/thermal-tgame.conf"
+round >/dev/null
+check "3" "$(nconf)" "缺场景后 3 个配置全部恢复"
 
 # ---------- 14. 底座缺失 → 拒绝切档并回官方 ----------
 echo "[14] conf/ 里缺 thermal-normal.conf → 拒绝切档"
@@ -259,6 +289,52 @@ code=$?
 check "official" "$(cat "$DATA/state" 2>/dev/null)" "档位留在 official"
 check "0" "$(nconf)" "config 没有半成品"
 check "1" "$code" "返回码为 1"
+
+# ---------- 15. 时钟大幅跳变保护 ----------
+echo "[15] NTP 时钟跳变（+10000 秒）→ 不误触发超时"
+reset_all
+set_procs com.tencent.tmgp.sgame
+set_window com.tencent.tmgp.sgame
+round >/dev/null
+set_window com.miui.home; set_screen awake
+set_time 1000000; round >/dev/null
+set_time 1010000; round >/dev/null
+check "extreme" "$(state)" "时间前跳 10000 秒未误切回官方"
+check "0" "$(acc)" "异常跨度未计入 idle_acc"
+
+# ---------- 16. 瞬态空包名跳过计时 ----------
+echo "[16] 切页瞬态空 mFocusedApp → 跳过不计时"
+reset_all
+set_procs com.tencent.tmgp.sgame
+set_window com.tencent.tmgp.sgame
+round >/dev/null
+set_window ""; set_screen awake
+set_time 1000030; round >/dev/null
+check "none" "$(acc)" "空包名未触发开始计时"
+
+# ---------- 17. 行内注释与精确字面匹配 ----------
+echo "[17] config.conf 行内 # 注释 & 点号不作正则通配符"
+reset_all
+printf 'pkg=com.tencent.tmgp.sgame # 王者荣耀\n' > "$DATA/config.conf"
+set_procs comXtencentXtmgpXsgame
+set_window comXtencentXtmgpXsgame
+round >/dev/null
+check "official" "$(state)" "点号未误匹配 comXtencentXtmgpXsgame"
+set_procs com.tencent.tmgp.sgame
+set_window com.tencent.tmgp.sgame
+round >/dev/null
+check "extreme" "$(state)" "带行内注释的包名正常命中"
+
+# ---------- 18. 切 extreme 前清理多余旧 .conf & 陈旧锁自愈 ----------
+echo "[18] switch.sh 清理残留 .conf 与陈旧 .switch.lock"
+reset_all
+touch "$CFG/stale-old.conf"
+mkdir -p "$DATA/.switch.lock"
+echo 999999 > "$DATA/.switch.lock/pid"   # 死进程持锁
+( cd "$TESTMOD" && ECL_ROOT=$ROOT MOCK_DIR=$WORK PATH="$MOCKS:$PATH" sh ./switch.sh extreme ) >/dev/null 2>&1
+check "0" "$?" "陈旧死锁自愈并切档成功"
+check "0" "$([ -f "$CFG/stale-old.conf" ] && echo 1 || echo 0)" "多余旧 .conf 已被清理"
+check "0" "$([ -d "$DATA/.switch.lock" ] && echo 1 || echo 0)" "退出后已释放 .switch.lock"
 
 echo
 echo "结果：PASS=$PASS FAIL=$FAIL"
