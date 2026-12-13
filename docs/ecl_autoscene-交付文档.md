@@ -94,7 +94,7 @@ v2.1 的做法：明文里写占位符 `@CPU0MAX@` / `@CPU4MAX@` / `@CPU7MAX@` /
       假阳性熔断                   → 若亮屏非锁屏且前台是别的应用但目标停在 /top-app，永久回退 displays
       进程在但不在前台             → 仅亮屏非锁屏时累加 idle_acc；满 1800 秒回官方
 
-轮询间隔：有目标进程 30 秒，没有目标进程 60 秒；快路径每 20 轮（10 分钟）强制 displays 抽检复核
+轮询间隔：有目标进程 30 秒，没有目标进程 300 秒；快路径每 20 轮（10 分钟）强制 displays 抽检复核
 ```
 
 空闲时（没有目标进程、已是官方档）一轮只跑一次多参 `pidof`（实测 17 ms），不碰 `dumpsys`；游戏稳态前台直接零 fork 读 `/proc/<pid>/cpuset`（~0.1 ms）。
@@ -176,11 +176,11 @@ grep -E 'Ceiling|LimitIndex' /proc/gpufreqv2/gpufreq_status        # 极速档 L
 2. **GPU 档位 15**：`/proc/gpufreqv2/stack_working_opp_table` 中 0 档=1612 MHz 最高频、15 档=1222 MHz（同官方 `thermal-nolimits.conf` 第一档）、27 档=910 MHz（官方日常起步档）。本模块取折中的 `GPULV=15`，兼顾性能与发热控制。
 3. **温度保护被放宽**：极速档下 CPU/GPU 不再按温度阶梯降频，只有 60°C（`MONITOR-BOOST_LIMIT`）和充电保护仍在。长时间游戏会明显发热。
 4. 依赖 `/proc/<pid>/cpuset == /top-app`（快路径，带每 10 分钟抽检与假阳性熔断）及 `dumpsys window displays` 的 `mFocusedApp` / `mAwake` / `mDreamingLockscreen`（兼容无 `mAwake` 旧机自动回退 `dumpsys power`），系统大版本升级后建议跑 `--once` 复核。
-5. 切换延迟最长 30 秒（有目标进程时）；从完全空闲状态启动游戏，最坏 60 秒内发现。
+5. 切换延迟最长 30 秒（有目标进程时）；从完全空闲状态启动游戏，最坏 5 分钟内发现。
 
 ## 9. 版本记录
 
-- v2.4（2026-12-13）：基于 K80 Ultra 真机多态探针实测，游戏稳态前台改为 `/proc/<pid>/cpuset == /top-app` + 缓存 PID 零 `dumpsys` 零 fork 快路径（每 20 轮抽检复核，假阳性自动熔断回退）；慢路径改为单条 `dumpsys window displays` 同时提取焦点/亮屏/锁屏，彻底干掉 59 ms 的 `dumpsys power` 与全量 `dumpsys window`；空闲探活改多参 `pidof`（17 ms）并将 `POLL_IDLE` 由 300s 缩短至 60s；纯内建解析配置与窗口文本；修复空 `pkg` 滞留 `extreme` 与 `scenes.conf` 缺源文件导致每 30 秒死循环重切 bug
+- v2.4（2026-12-13）：基于 K80 Ultra 真机多态探针实测，游戏稳态前台改为 `/proc/<pid>/cpuset == /top-app` + 缓存 PID 零 `dumpsys` 零 fork 快路径（每 20 轮抽检复核，假阳性自动熔断回退）；慢路径改为单条 `dumpsys window displays` 同时提取焦点/亮屏/锁屏，彻底干掉 59 ms 的 `dumpsys power` 与全量 `dumpsys window`；空闲探活改多参 `pidof`（17 ms）并维持 300s 轮询（待机能耗较 v2.3 进一步降低 60%）；纯内建解析配置与窗口文本；修复空 `pkg` 滞留 `extreme` 与 `scenes.conf` 缺源文件导致每 30 秒死循环重切 bug
 - v2.3（2026-11-26）：GPU 上限由 27 档（910 MHz）调整为 15 档（1222 MHz）；修复跨锁屏/灭屏误超时与 NTP 时间跳变；增加 `switch.sh` 原子目录锁、切极速前清旧 `.conf`、`restart_thermal` 等新 PID、回官方只改 `$C` 权限、`daemon.pid` 命令行校验、瞬态空焦点保护、卸载先杀双进程最后删目录防竞态重建；移除未安装的 `pubgmhd` 并扩展 `test-logic.sh` 覆盖全部新边界
 - v2.2（2026-11-26）：修复四脚本 `MODDIR=${0%/*}` 相对路径问题
 - v2.1（2026-11-25，未推送）：底座补 `SS-CPU0/4/7` + `MONITOR-GPU` 并改成从 sysfs 读硬件上限的占位符；场景叠加层同样钉上限；守护改自适应轮询（有进程 30 秒 / 无进程 5 分钟）+ 空闲快速路径；加配置自愈、日志裁剪、运行时加密与回读校验；新增 `test-logic.sh` 本地仿真（31 项）

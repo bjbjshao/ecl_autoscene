@@ -14,7 +14,7 @@ HyperOS / MTK 机型的温控自动切档模块：**指定应用在前台时切�
 | 灭屏 / 锁屏 | 状态不变，后台计时暂停且不计入息屏耗时 |
 | 下拉通知栏、分屏、小窗 | 仍算在前台 |
 
-轮询是自适应的：有目标进程时 30 秒一轮（稳态前台走 `/proc/<pid>/cpuset == /top-app` 零 `dumpsys` 零 `ps` 快路径，每 10 分钟低频抽检防假阳性；离开 `/top-app` 时回落单条 `dumpsys window displays` 同时判定前台与亮屏/锁屏），没有目标进程时 60 秒一轮（单次多参 `pidof` 探测，不碰 `dumpsys`）。
+轮询是自适应的：有目标进程时 30 秒一轮（稳态前台走 `/proc/<pid>/cpuset == /top-app` 零 `dumpsys` 零 `ps` 快路径，每 10 分钟低频抽检防假阳性；离开 `/top-app` 时回落单条 `dumpsys window displays` 同时判定前台与亮屏/锁屏），没有目标进程时 5 分钟一轮（单次多参 `pidof` 探测，不碰 `dumpsys`）。
 
 ## 安装
 
@@ -64,14 +64,14 @@ bash test-logic.sh .
 
 ## 已知限制
 
-- 切换延迟最长 30 秒（有目标进程时）；从完全空闲启动游戏最坏 60 秒发现。
+- 切换延迟最长 30 秒（有目标进程时）；从完全空闲启动游戏最坏 5 分钟发现。
 - 极速档下 CPU/GPU 不再按温度阶梯降频，仅保留 60°C 的 `MONITOR-BOOST_LIMIT` 与充电保护，长时间游戏会明显发热。
 - 依赖厂商的 `bin/ecrypt`（aarch64）；系统 OTA 若更换密钥，加密校验会失败并保持官方，需要更新该二进制。
 - 仅在一台 MTK 机型上验证，其他机型请先跑 `daemon.sh --once` 看判定是否正确。
 
 ## 更新记录
 
-- **v2.4**（2026-12-13）：游戏稳态前台改为读 `/proc/<pid>/cpuset == /top-app` + 缓存 PID 零 `dumpsys` 零 fork 快路径（每 10 分钟自动 `displays` 抽检，假阳性自动熔断回退）；慢路径合并为单条 `dumpsys window displays`（同时取 `mFocusedApp` / `mAwake` / `mDreamingLockscreen`，彻底移除最慢的 `dumpsys power` 与全量 `dumpsys window`）；空闲探活改多参 `pidof` 并将 `POLL_IDLE` 由 300s 缩短为 60s；纯 shell 内建解析配置与窗口文本消除热路径 fork；修复空 `pkg` 滞留 `extreme` 与 `scenes.conf` 缺源文件导致每 30 秒死循环重切两个正确性 bug。
+- **v2.4**（2026-12-13）：游戏稳态前台改为读 `/proc/<pid>/cpuset == /top-app` + 缓存 PID 零 `dumpsys` 零 fork 快路径（每 10 分钟自动 `displays` 抽检，假阳性自动熔断回退）；慢路径合并为单条 `dumpsys window displays`（同时取 `mFocusedApp` / `mAwake` / `mDreamingLockscreen`，彻底移除最慢的 `dumpsys power` 与全量 `dumpsys window`）；空闲探活改多参 `pidof` 并维持 300s 轮询；纯 shell 内建解析配置与窗口文本消除热路径 fork；修复空 `pkg` 滞留 `extreme` 与 `scenes.conf` 缺源文件导致每 30 秒死循环重切两个正确性 bug。
 - **v2.3**（2026-11-26）：GPU 上限由 27 档（910 MHz）调整为 15 档（1222 MHz）；修复息屏/锁屏跨时误超时与 NTP 跳变；增加 `switch.sh` 原子并发锁、切档前清理旧 `.conf`、`restart_thermal` 等待新 PID、`daemon.pid` 命令行防复用校验、瞬态空焦点保护、卸载先杀双进程再删目录防竞态重建；移除未安装包名并补全本地仿真用例。
 - **v2.2**（2026-11-26）：修复四个脚本里 `MODDIR=${0%/*}` 在 `$0` 不含 `/` 时返回原串的问题。
 - **v2.1**（2026-11-25）：重写为自适应轮询架构，加密投放 + 解密回读校验，31 项逻辑断言。
