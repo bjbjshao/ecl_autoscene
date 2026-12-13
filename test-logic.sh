@@ -336,6 +336,224 @@ check "0" "$?" "陈旧死锁自愈并切档成功"
 check "0" "$([ -f "$CFG/stale-old.conf" ] && echo 1 || echo 0)" "多余旧 .conf 已被清理"
 check "0" "$([ -d "$DATA/.switch.lock" ] && echo 1 || echo 0)" "退出后已释放 .switch.lock"
 
+# ---------- 19. 空 pkg 滞留 extreme 修复 ----------
+echo "[19] 已在 extreme 时清空 config.conf → 清计时并切回 official"
+reset_all
+set_procs com.tencent.tmgp.sgame
+set_window com.tencent.tmgp.sgame
+round >/dev/null
+check "extreme" "$(state)" "前置已进入 extreme"
+echo 120 > "$DATA/idle_acc"
+echo "# 全部注释掉" > "$DATA/config.conf"
+round >/dev/null
+check "official" "$(state)" "空 pkg 后档位回到 official"
+check "0" "$(nconf)" "config 已清空"
+check "none" "$(acc)" "后台累计计时已清除"
+
+# ---------- 20. scenes.conf 含缺失源文件时不死循环重切 ----------
+echo "[20] scenes.conf 含缺失源文件 → 投放有效文件且不重复重启 thermald"
+reset_all
+MOD_MISSING=$WORK/mod-missing-scene
+rm -rf "$MOD_MISSING"; cp -r "$TESTMOD" "$MOD_MISSING"
+printf '\nthermal-not-exist.conf\n' >> "$MOD_MISSING/scenes.conf"
+set_procs com.tencent.tmgp.sgame
+set_window com.tencent.tmgp.sgame
+( cd "$MOD_MISSING" && ECL_ROOT=$ROOT MOCK_DIR=$WORK PATH="$MOCKS:$PATH" sh ./daemon.sh --once ) >/dev/null 2>&1
+( cd "$MOD_MISSING" && ECL_ROOT=$ROOT MOCK_DIR=$WORK PATH="$MOCKS:$PATH" sh ./daemon.sh --once ) >/dev/null 2>&1
+( cd "$MOD_MISSING" && ECL_ROOT=$ROOT MOCK_DIR=$WORK PATH="$MOCKS:$PATH" sh ./daemon.sh --once ) >/dev/null 2>&1
+check "extreme" "$(state)" "档位切到 extreme"
+check "3" "$(nconf)" "有效 3 个文件已投放"
+check "1" "$(grep -c 'ctl.restart mi_thermald' "$WORK/prop.log")" "连续 3 轮仅重启 mi_thermald 1 次（无死循环）"
+
+# ---------- 21. displays 含 mAwake= 时零调用 dumpsys power ----------
+echo "[21] dumpsys window displays 含 mAwake= → 彻底跳过 dumpsys power"
+reset_all
+set_procs com.tencent.tmgp.sgame
+printf '  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.sgame/.Main t1}\n  mAwake=true mScreenOnEarly=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+round >/dev/null
+printf '  mFocusedApp=ActivityRecord{def u0 com.miui.home/.Launcher t1}\n  mAwake=true mScreenOnEarly=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+set_time 1000000; round >/dev/null
+set_time 1000030; round >/dev/null
+check "30" "$(acc)" "亮屏后台正常累计 30 秒"
+printf '  mFocusedApp=ActivityRecord{def u0 com.miui.home/.Launcher t1}\n  mAwake=false mScreenOnEarly=false\n  mDreamingLockscreen=true\n' > "$WORK/window.txt"
+set_time 1000060; round >/dev/null
+check "0" "$([ -f "$DATA/idle_tick" ] && echo 1 || echo 0)" "mAwake=false 正确暂停计时"
+check "0" "$(grep -c '^power$' "$WORK/dumpsys.log")" "全程 0 次调用 dumpsys power"
+
+# ---------- 22~24 准备模拟 /proc 与真模拟 pidof ----------
+FAKEPROC=$WORK/fakeproc
+FAKEMOCKS=$WORK/fakemocks
+mkdir -p "$FAKEPROC" "$FAKEMOCKS"
+cp "$MOCKS"/* "$FAKEMOCKS/"
+cat > "$FAKEMOCKS/pidof" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK_DIR/pidof.log"
+if [ "$1" = "mi_thermald" ]; then
+    _n=$(cat "$MOCK_DIR/pid_seq" 2>/dev/null || echo 100)
+    _n=$((_n + 1)); echo "$_n" > "$MOCK_DIR/pid_seq"; echo "$_n"; exit 0
+fi
+_found=''
+for _want in "$@"; do
+    for _d in "$ECL_PROC"/[0-9]*; do
+        [ -r "$_d/cmdline" ] || continue
+        _c=$(cat "$_d/cmdline" 2>/dev/null)
+        if [ "$_c" = "$_want" ]; then
+            _found="${_found:+$_found }${_d##*/}"
+        fi
+    done
+done
+[ -n "$_found" ] && { echo "$_found"; exit 0; }
+exit 1
+EOF
+cat > "$FAKEMOCKS/ps" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$MOCK_DIR/ps.log"
+cat "$MOCK_DIR/procs.txt"
+EOF
+chmod +x "$FAKEMOCKS/pidof" "$FAKEMOCKS/ps"
+
+set_fakeproc() { # $1=pid $2=cmdline $3=cpuset
+    mkdir -p "$FAKEPROC/$1"
+    printf '%s' "$2" > "$FAKEPROC/$1/cmdline"
+    printf '%s\n' "$3" > "$FAKEPROC/$1/cpuset"
+}
+
+# ---------- 22. cpuset=/top-app 快路径零 dumpsys + 20 轮抽检 + 通知栏回落续跑 ----------
+echo "[22] cpuset=/top-app 快路径零 dumpsys + 20 轮抽检 + 下拉通知栏回落"
+reset_all
+rm -rf "$FAKEPROC"/*; : > "$WORK/pidof.log"; : > "$WORK/ps.log"
+set_fakeproc 2001 "com.tencent.tmgp.sgame" "/top-app"
+set_fakeproc 2002 "com.tencent.tmgp.sgame:xg_vip_service" "/foreground"
+printf '  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.sgame/.SGameActivity t1}\n  mAwake=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+
+res22=$(
+    cd "$TESTMOD"
+    ECL_ROOT=$ROOT ECL_PROC=$FAKEPROC ECL_SOURCE_ONLY=1 MOCK_DIR=$WORK PATH="$FAKEMOCKS:$PATH" bash -c '
+        . ./daemon.sh
+        # 第 1 轮：首次校准
+        one_round
+        r1_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        r1_cal=$CALIBRATED
+        r1_pid=$CACHED_PID
+
+        # 连续 20 轮稳态快路径
+        : > "$MOCK_DIR/dumpsys.log"; : > "$MOCK_DIR/pidof.log"; : > "$MOCK_DIR/ps.log"
+        i=0; while [ $i -lt 20 ]; do one_round; i=$((i+1)); done
+        fast_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        fast_pidof=$(wc -l < "$MOCK_DIR/pidof.log" | tr -d " ")
+        fast_ps=$(wc -l < "$MOCK_DIR/ps.log" | tr -d " ")
+
+        # 第 21 轮（到达 VERIFY_EVERY=20）：触发抽检 1 次
+        : > "$MOCK_DIR/dumpsys.log"
+        one_round
+        ver_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        ver_streak=$FAST_STREAK
+
+        # 下拉通知栏：cpuset 跌为 /foreground，mFocusedApp 仍是 sgame
+        printf "/foreground\n" > "$ECL_PROC/2001/cpuset"
+        : > "$MOCK_DIR/dumpsys.log"
+        one_round
+        shade_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        shade_acc=$(cat "$DATA/idle_acc" 2>/dev/null || echo none)
+
+        # 收起通知栏回到 /top-app：无缝恢复 0-dumpsys 快路径
+        printf "/top-app\n" > "$ECL_PROC/2001/cpuset"
+        : > "$MOCK_DIR/dumpsys.log"
+        one_round
+        resume_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+
+        echo "$r1_ds|$r1_cal|$r1_pid|$fast_ds|$fast_pidof|$fast_ps|$ver_ds|$ver_streak|$shade_ds|$shade_acc|$resume_ds"
+    '
+)
+IFS='|' read -r r1_ds r1_cal r1_pid fast_ds fast_pidof fast_ps ver_ds ver_streak shade_ds shade_acc resume_ds <<< "$res22"
+check "1" "$r1_ds" "首次进入前台跑 1 次 displays 校准"
+check "1" "$r1_cal" "完成校准 CALIBRATED=1"
+check "2001" "$r1_pid" "精准缓存主进程 PID=2001（忽略子进程 2002）"
+check "0" "$fast_ds" "连续 20 轮游戏前台 0 次 dumpsys"
+check "0" "$fast_pidof" "连续 20 轮游戏前台 0 次 pidof"
+check "0" "$fast_ps" "连续 20 轮游戏前台 0 次 ps"
+check "1" "$ver_ds" "第 21 轮自动触发 1 次 displays 抽检"
+check "0" "$ver_streak" "抽检一致后重置 FAST_STREAK=0"
+check "1" "$shade_ds" "下拉通知栏跌出 /top-app 自动回落 displays"
+check "none" "$shade_acc" "下拉通知栏仍算前台不启动计时"
+check "0" "$resume_ds" "收起通知栏回到 /top-app 立即恢复 0-dumpsys 快路径"
+
+# ---------- 23. 多目标切换（sgame 退后台，dfm 进前台） ----------
+echo "[23] 多目标切换（sgame 退后台、dfm 进前台）→ 切换缓存并续跑快路径"
+reset_all
+rm -rf "$FAKEPROC"/*; : > "$WORK/pidof.log"; : > "$WORK/ps.log"
+set_fakeproc 2001 "com.tencent.tmgp.sgame" "/top-app"
+printf '  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.sgame/.SGameActivity t1}\n  mAwake=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+
+res23=$(
+    cd "$TESTMOD"
+    ECL_ROOT=$ROOT ECL_PROC=$FAKEPROC ECL_SOURCE_ONLY=1 MOCK_DIR=$WORK PATH="$FAKEMOCKS:$PATH" bash -c '
+        . ./daemon.sh
+        one_round
+        # sgame 退到后台，玩家打开三角洲 dfm
+        printf "/background\n" > "$ECL_PROC/2001/cpuset"
+        mkdir -p "$ECL_PROC/2003"
+        printf "com.tencent.tmgp.dfm" > "$ECL_PROC/2003/cmdline"
+        printf "/top-app\n" > "$ECL_PROC/2003/cpuset"
+        printf "  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.dfm/.Main t2}\n  mAwake=true\n  mDreamingLockscreen=false\n" > "$MOCK_DIR/window.txt"
+        one_round
+        sw_pid=$CACHED_PID; sw_pkg=$CACHED_PKG
+        : > "$MOCK_DIR/dumpsys.log"
+        one_round
+        sw_ds=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        echo "$sw_pid|$sw_pkg|$sw_ds"
+    '
+)
+IFS='|' read -r sw_pid sw_pkg sw_ds <<< "$res23"
+check "2003" "$sw_pid" "缓存 PID 更新为 dfm=2003"
+check "com.tencent.tmgp.dfm" "$sw_pkg" "缓存包名更新为 com.tencent.tmgp.dfm"
+check "0" "$sw_ds" "切换后 dfm 稳态前台走 0-dumpsys 快路径"
+
+# ---------- 24. cpuset 假阳性熔断自动降级 ----------
+echo "[24] cpuset 假阳性熔断 → 抽检识破后永久回退 displays 并正常推进后台计时"
+reset_all
+rm -rf "$FAKEPROC"/*
+set_fakeproc 2001 "com.tencent.tmgp.sgame" "/top-app"
+printf '  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.sgame/.SGameActivity t1}\n  mAwake=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+set_time 1000000
+
+res24=$(
+    cd "$TESTMOD"
+    ECL_ROOT=$ROOT ECL_PROC=$FAKEPROC ECL_SOURCE_ONLY=1 MOCK_DIR=$WORK PATH="$FAKEMOCKS:$PATH" bash -c '
+        . ./daemon.sh
+        one_round
+        # 模拟第三方调度器把后台游戏死锁在 /top-app，但真实焦点已切去桌面
+        printf "  mFocusedApp=ActivityRecord{def u0 com.miui.home/.Launcher t1}\n  mAwake=true\n  mDreamingLockscreen=false\n" > "$MOCK_DIR/window.txt"
+        FAST_STREAK=$VERIFY_EVERY
+        echo 1000100 > "$MOCK_DIR/now"
+        one_round
+        ok1=$CPUSET_OK
+        acc1=$(cat "$DATA/idle_acc" 2>/dev/null || echo none)
+        # 下一轮应直接走 displays 继续累计计时，不再误走快路径
+        : > "$MOCK_DIR/dumpsys.log"
+        echo 1000130 > "$MOCK_DIR/now"
+        one_round
+        ds2=$(wc -l < "$MOCK_DIR/dumpsys.log" | tr -d " ")
+        acc2=$(cat "$DATA/idle_acc" 2>/dev/null || echo none)
+        haslog=$(grep -c "cpuset 复核不一致" "$DATA/autoswitch.log" 2>/dev/null || echo 0)
+        echo "$ok1|$acc1|$ds2|$acc2|$haslog"
+    '
+)
+IFS='|' read -r ok1 acc1 ds2 acc2 haslog <<< "$res24"
+check "0" "$ok1" "识破假阳性后熔断 CPUSET_OK=0"
+check "0" "$acc1" "熔断当轮即开始后台计时 idle_acc=0"
+check "1" "$ds2" "熔断后下轮自动走 displays"
+check "30" "$acc2" "后台计时正常累加到 30 秒"
+check "1" "$haslog" "日志记录熔断回退告警"
+
+# ---------- 25. 多屏首行 mFocusedApp=null 跳过提取真实焦点 ----------
+echo "[25] 多屏首行 mFocusedApp=null → 跳过空行正确识别第二行焦点"
+reset_all
+set_procs com.tencent.tmgp.sgame
+printf '  mFocusedApp=null\n  mFocusedApp=ActivityRecord{def u0 com.tencent.tmgp.sgame/.SGameActivity t1}\n  mAwake=true\n  mDreamingLockscreen=false\n' > "$WORK/window.txt"
+round >/dev/null
+check "extreme" "$(state)" "跳过 mFocusedApp=null 成功切 extreme"
+
 echo
 echo "结果：PASS=$PASS FAIL=$FAIL"
 echo "（工作区留在 $WORK 便于排查，可自行删除）"

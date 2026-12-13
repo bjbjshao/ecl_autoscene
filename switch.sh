@@ -146,6 +146,10 @@ ok=0
 want=0
 READY=''
 for f in $NEED; do
+    if [ ! -f "$MODDIR/conf/$f" ]; then
+        log "跳过缺失配置源文件: $f"
+        continue
+    fi
     want=$((want + 1))
     prepare "$f" || continue
     READY="$READY $f"
@@ -157,8 +161,8 @@ for f in $READY; do
     [ "$f" = "thermal-normal.conf" ] && HAS_NORMAL=1
 done
 
-# 底座（thermal-normal.conf）是必须的：没有它，场景文件里的动作段找不到传感器，等于没切
-if [ "$ok" -eq 0 ] || [ "$HAS_NORMAL" -eq 0 ]; then
+# 底座（thermal-normal.conf）必选，且所有存在的场景源文件均须加密校验通过，防止半成品与死循环重切
+if [ "$ok" -eq 0 ] || [ "$HAS_NORMAL" -eq 0 ] || [ "$ok" -ne "$want" ]; then
     log "配置不完整（$ok/$want，底座$([ "$HAS_NORMAL" -eq 1 ] && echo 在 || echo 缺)），保持官方"
     rm -f "$C"/*.conf 2>/dev/null
     chown -R root:system "$C" 2>/dev/null
